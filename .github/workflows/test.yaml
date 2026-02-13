@@ -1,0 +1,96 @@
+# Ignore this file, it is a temporary workflow for testing purposes.
+
+name: Build and Validate Provider
+
+on:
+  push:
+    branches:
+      - '**'
+  workflow_dispatch:
+
+jobs:
+  build-and-test:
+    name: Build Provider & Test Plan
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: 'go.mod'
+
+      - name: Build Provider
+        run: |
+          go build -o terraform-provider-stackit
+          chmod +x terraform-provider-stackit
+          echo "BINARY_PATH=${GITHUB_WORKSPACE}" >> $GITHUB_ENV
+
+      - name: Configure Terraform Dev Overrides
+        run: |
+          cat <<EOF > ~/.terraformrc
+          provider_installation {
+            dev_overrides {
+              "stackitcloud/stackit" = "${{ env.BINARY_PATH }}"
+            }
+            # Para otros providers (random, null, etc), usa el registro normal
+            direct {}
+          }
+          EOF
+          
+          echo "Terraform RC content:"
+          cat ~/.terraformrc
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_wrapper: false
+
+      - name: Create Test Configuration
+        run: |
+          cat <<EOF > main.tf
+          terraform {
+            required_providers {
+              stackit = {
+                source = "stackitcloud/stackit"
+              }
+            }
+          }
+
+          provider "stackit" {
+            default_region                   = "eu01"
+            enable_beta_resources            = true
+            service_account_custom_endpoint  = "https://service-account.api.qa.stackit.cloud"
+            token_custom_endpoint            = "https://accounts.qa.stackit.cloud/oauth/v2/token"
+            service_account_email            = "dev-eu01-chq6rp1@ske.sa.stackit.cloud"
+            use_oidc                         = true
+          }
+
+          resource "stackit_service_account" "sa"   {
+            project_id = "8612d905-2e5e-4901-ba83-ff3ad5752fa5"
+            name       = "terraform-wif-ci"
+          }
+          EOF
+
+      - name: Terraform Plan
+        run: |
+          terraform init -backend=false
+          
+          terraform plan -out=tfplan
+
+      - name: Terraform Apply
+        run: terraform apply -auto-approve tfplan
+
+      - name: Terraform Destroy
+        if: always()
+        run: |
+          if [ -f terraform.tfstate ]; then
+            terraform destroy -auto-approve
+          else
+            echo "No state file found, skipping destroy."
+          fi
